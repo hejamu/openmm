@@ -1297,6 +1297,77 @@ void testLargeNeighborList(ConstantPotentialForce::ConstantPotentialMethod metho
     }
 }
 
+void testManyIterations(ConstantPotentialForce::ConstantPotentialMethod method, bool usePreconditioner) {
+    // Solves a system for which the conjugate gradient method needs more than
+    // 32 iterations from a cold start, so that the periodic recomputation of
+    // the gradient is exercised, and compares to the matrix method.
+
+    if (method != ConstantPotentialForce::CG) {
+        return;
+    }
+
+    const int n = 8;
+    const int numLayers = 2;
+    const int numIons = 30;
+    const double spacing = 0.3;
+    const double l = n * spacing;
+    const double z1 = 1.0;
+    const double z2 = 3.0;
+    const double lz = z2 + (numLayers - 1) * spacing + 1.0;
+
+    OpenMM_SFMT::SFMT sfmt;
+    init_gen_rand(0, sfmt);
+
+    vector<Vec3> positions;
+    vector<double> particleCharges;
+    set<int> electrode1, electrode2;
+    for (int ix = 0; ix < n; ix++) {
+        for (int iy = 0; iy < n; iy++) {
+            for (int iz = 0; iz < numLayers; iz++) {
+                electrode1.insert(positions.size());
+                positions.push_back(Vec3(ix * spacing, iy * spacing, z1 + iz * spacing));
+                particleCharges.push_back(0.0);
+                electrode2.insert(positions.size());
+                positions.push_back(Vec3(ix * spacing, iy * spacing, z2 + iz * spacing));
+                particleCharges.push_back(0.0);
+            }
+        }
+    }
+    const double zLow = z1 + (numLayers - 1) * spacing + 0.3;
+    const double zHigh = z2 - 0.3;
+    for (int i = 0; i < numIons; i++) {
+        positions.push_back(Vec3(l * genrand_real2(sfmt), l * genrand_real2(sfmt), zLow + (zHigh - zLow) * genrand_real2(sfmt)));
+        particleCharges.push_back(i % 2 == 0 ? 0.5 : -0.5);
+    }
+
+    vector<double> charges[2];
+    for (int pass = 0; pass < 2; pass++) {
+        System system;
+        system.setDefaultPeriodicBoxVectors(Vec3(l, 0, 0), Vec3(0, l, 0), Vec3(0, 0, lz));
+        ConstantPotentialForce* force = new ConstantPotentialForce();
+        for (double charge : particleCharges) {
+            system.addParticle(0.0);
+            force->addParticle(charge);
+        }
+        force->setCutoffDistance(1.0);
+        force->setConstantPotentialMethod(pass == 0 ? ConstantPotentialForce::Matrix : method);
+        force->setUsePreconditioner(usePreconditioner);
+        force->setUseChargeConstraint(true);
+        force->addElectrode(electrode1, 0.0, 0.2, 0.0);
+        force->addElectrode(electrode2, 10.0, 0.21, 0.0);
+        system.addForce(force);
+
+        VerletIntegrator integrator(0.001);
+        Context context(system, integrator, platform);
+        context.setPositions(positions);
+        force->getCharges(context, charges[pass]);
+    }
+
+    for (int i = 0; i < positions.size(); i++) {
+        ASSERT_EQUAL_TOL(charges[0][i], charges[1][i], 2e-4);
+    }
+}
+
 void platformInitialize();
 void runPlatformTests(ConstantPotentialForce::ConstantPotentialMethod method, bool usePreconditioner);
 
@@ -1308,6 +1379,7 @@ void runMethodDependentTests(ConstantPotentialForce::ConstantPotentialMethod met
     testReferenceCharges(false, method, usePreconditioner); // External field
     testReferenceCharges(true, method, usePreconditioner);  // Thomas-Fermi
     testChargeUpdate(method, usePreconditioner);
+    testManyIterations(method, usePreconditioner);
     runPlatformTests(method, usePreconditioner);
 }
 
